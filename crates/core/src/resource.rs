@@ -13,8 +13,7 @@ pub struct Resource {
     /// Identifier assigned by the provisioning client.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub external_id: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub meta: Option<Meta>,
+    pub meta: Meta,
     /// All attributes without a field of their own.
     #[serde(flatten)]
     pub attributes: Map<String, Value>,
@@ -33,7 +32,7 @@ pub struct Meta {
 }
 
 /// Resource type
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[derive(Debug, Clone, Hash, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 pub enum ResourceType {
     User,
     Group,
@@ -87,11 +86,11 @@ mod tests {
                 schemas: vec!["urn:ietf:params:scim:schemas:core:2.0:User".to_string()],
                 id: Some("1".to_string()),
                 external_id: Some("alice@example.com".to_string()),
-                meta: Some(Meta {
+                meta: Meta {
                     resource_type: ResourceType::User,
                     last_modified: Some(Utc.with_ymd_and_hms(2026, 12, 28, 10, 0, 0).unwrap()),
                     version: Some("2".to_string()),
-                }),
+                },
                 attributes: serde_json::from_value(json!({
                     "active": true,
                     "userName": "alice",
@@ -118,11 +117,11 @@ mod tests {
                 schemas: vec!["urn:ietf:params:scim:schemas:core:2.0:Group".to_string()],
                 id: Some("2".to_string()),
                 external_id: None,
-                meta: Some(Meta {
+                meta: Meta {
                     resource_type: ResourceType::Group,
                     last_modified: Some(Utc.with_ymd_and_hms(2026, 12, 28, 10, 0, 0).unwrap()),
                     version: Some("2".to_string()),
-                }),
+                },
                 attributes: serde_json::from_value(json!({
                     "displayName": "admins",
                     "members": [{"value": "1"}],
@@ -148,11 +147,11 @@ mod tests {
                 schemas: vec!["urn:test:Test".to_string()],
                 id: Some("3".to_string()),
                 external_id: None,
-                meta: Some(Meta {
+                meta: Meta {
                     resource_type: ResourceType::Custom("Test".to_string()),
                     last_modified: Some(Utc.with_ymd_and_hms(2026, 12, 28, 10, 0, 0).unwrap()),
                     version: Some("3".to_string()),
-                }),
+                },
                 attributes: serde_json::from_value(json!({
                     "type": "UnitTest",
                 })).unwrap(),

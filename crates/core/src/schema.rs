@@ -1,8 +1,9 @@
-use std::collections::HashMap;
+use std::fmt::Display;
 
 use serde::{Deserialize, Serialize};
 
-pub type Schemas = HashMap<String, Schema>;
+mod schemas;
+pub use schemas::Schemas;
 
 // A Schema is a collection of attributes.
 pub type Schema =  Vec<Attribute>;
@@ -55,6 +56,22 @@ pub enum AttributeType {
     Binary,
     Reference,
     Complex,
+}
+
+impl Display for AttributeType {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let s = match self {
+            AttributeType::String => "string",
+            AttributeType::Boolean => "boolean",
+            AttributeType::Decimal => "decimal",
+            AttributeType::Integer => "integer",
+            AttributeType::DateTime => "datetime",
+            AttributeType::Binary => "binary",
+            AttributeType::Reference => "reference",
+            AttributeType::Complex => "complex",
+        };
+        f.write_str(s)
+    }
 }
 
 /// Attribute mutability
