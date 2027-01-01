@@ -45,6 +45,25 @@ pub enum ValidationError {
     AttributeNotMultiValued(String),
 }
 
+impl ValidationError {
+    pub fn prefix_attr(self, prefix: &str) -> ValidationError {
+        match self {
+            ValidationError::ResourceTypeNotSupported(_) => self,
+            ValidationError::SchemaNotSupported(_) => self,
+            ValidationError::AttributeNotSupported(attr) =>
+                ValidationError::AttributeNotSupported(format!("{}.{}", prefix, attr)),
+            ValidationError::AttributeMissing(attr) =>
+                ValidationError::AttributeMissing(format!("{}.{}", prefix, attr)),
+            ValidationError::AttributeTypeMismatch { attribute, expected, actual, ..} =>
+                ValidationError::AttributeTypeMismatch { attribute: format!("{}.{}", prefix, attribute), expected, actual },
+            ValidationError::AttributeIsMultiValued(attr) =>
+                ValidationError::AttributeIsMultiValued(format!("{}.{}", prefix, attr)),
+            ValidationError::AttributeNotMultiValued(attr) =>
+                ValidationError::AttributeIsMultiValued(format!("{}.{}", prefix, attr)),
+        }
+    }
+}
+
 impl Schemas {
     pub fn validate(&self, resource: &crate::Resource) -> Result<(), ValidationError> {
         let Some((core, extensions)) = self.resource_types.get(&resource.meta.resource_type) else {
@@ -67,7 +86,7 @@ impl Schemas {
                 validate_attribute(
                     sub_attr.iter(),
                     self.schemas.get(extension).unwrap()
-                )?;
+                ).map_err(|e| e.prefix_attr(&format!("[{extension}]")))?;
             }
         }
 
@@ -113,23 +132,44 @@ where
 }
 
 fn validate_attribute_value(name: &String, attr: &crate::schema::Attribute, value: &Value) -> Result<(), ValidationError> {
-
     match attr.r#type {
-        AttributeType::String => {
+        AttributeType::String | AttributeType::Binary | AttributeType::Reference => {
             if !value.is_string() {
                 return Err(ValidationError::AttributeTypeMismatch { 
                     attribute: name.clone(), 
-                    expected: AttributeType::String, 
+                    expected: attr.r#type.clone(),
                     actual: value.clone()
                 });
             }
         },
-        AttributeType::Boolean => (),
-        AttributeType::Decimal => (),
-        AttributeType::Integer => (),
+        AttributeType::Boolean => {
+            if !value.is_boolean() {
+                return Err(ValidationError::AttributeTypeMismatch { 
+                    attribute: name.clone(), 
+                    expected: attr.r#type.clone(),
+                    actual: value.clone()
+                });
+            }
+        },
+        AttributeType::Decimal => {
+            if !value.is_number() {
+                return Err(ValidationError::AttributeTypeMismatch { 
+                    attribute: name.clone(), 
+                    expected: attr.r#type.clone(),
+                    actual: value.clone()
+                });
+            }
+        },
+        AttributeType::Integer => {
+            if !(value.is_i64() || value.is_u64()) {
+                return Err(ValidationError::AttributeTypeMismatch { 
+                    attribute: name.clone(), 
+                    expected: attr.r#type.clone(),
+                    actual: value.clone()
+                });
+            }
+        },
         AttributeType::DateTime => (),
-        AttributeType::Binary => (),
-        AttributeType::Reference => (),
         AttributeType::Complex => {
             let Value::Object(sub_attributes) = value else {
                 return Err(ValidationError::AttributeTypeMismatch { 
@@ -140,13 +180,8 @@ fn validate_attribute_value(name: &String, attr: &crate::schema::Attribute, valu
             };
 
             if let Some(sub_schema) = &attr.sub_attributes {
-                match validate_attribute(sub_attributes.iter(), sub_schema) {
-                    Err(ValidationError::AttributeNotSupported(sub_name)) => {
-                        Err(ValidationError::AttributeNotSupported(format!("{}.{}", name, sub_name)))
-                    }
-                    Err(e) => Err(e),
-                    Ok(_) => Ok(()),
-                }?
+                validate_attribute(sub_attributes.iter(), sub_schema)
+                    .map_err(|e| e.prefix_attr(name))?;
             }
         },
     }
@@ -303,7 +338,7 @@ use super::*;
             })).unwrap(),
         };
 
-        assert_eq!(schemas.validate(&resource), Err(ValidationError::AttributeNotSupported("manager.unknownSubAttribute".to_string())));
+        assert_eq!(schemas.validate(&resource), Err(ValidationError::AttributeNotSupported("[urn:ietf:params:scim:schemas:extension:enterprise:2.0:User].manager.unknownSubAttribute".to_string())));
     }
 
     #[test]
@@ -437,6 +472,70 @@ use super::*;
     }
 
     #[test]
+    fn validate_rejects_non_binary() {
+        let schemas = mock_schemas();
+        let resource = crate::Resource {
+            schemas: vec![
+                "urn:ietf:params:scim:schemas:core:2.0:User".to_string(),
+            ],
+            id: None,
+            external_id: None,
+            meta: crate::Meta {
+                resource_type: ResourceType::User,
+                last_modified: None,
+                version: None,
+            },
+            attributes: serde_json::from_value(serde_json::json!({
+                "userName": "Alice",
+                "x509Certificates": [
+                    {"value": 42}
+                ],
+            })).unwrap(),
+        };
+
+        assert_eq!(
+            schemas.validate(&resource),
+            Err(ValidationError::AttributeTypeMismatch {
+                attribute: "x509Certificates[0].value".to_string(),
+                expected: AttributeType::Binary,
+                actual: Value::Number(42.into())
+            })
+        );
+    }
+
+    #[test]
+    fn validate_rejects_non_reference() {
+        let schemas = mock_schemas();
+        let resource = crate::Resource {
+            schemas: vec![
+                "urn:ietf:params:scim:schemas:core:2.0:User".to_string(),
+            ],
+            id: None,
+            external_id: None,
+            meta: crate::Meta {
+                resource_type: ResourceType::User,
+                last_modified: None,
+                version: None,
+            },
+            attributes: serde_json::from_value(serde_json::json!({
+                "userName": "Alice",
+                "groups": [
+                    {"$ref": 42}
+                ]
+            })).unwrap(),
+        };
+
+        assert_eq!(
+            schemas.validate(&resource),
+            Err(ValidationError::AttributeTypeMismatch {
+                attribute: "groups[0].$ref".to_string(),
+                expected: AttributeType::Reference,
+                actual: Value::Number(42.into())
+            })
+        );
+    }
+
+    #[test]
     fn validate_rejects_non_complex() {
         let schemas = mock_schemas();
         let resource = crate::Resource {
@@ -461,6 +560,36 @@ use super::*;
             Err(ValidationError::AttributeTypeMismatch {
                 attribute: "name".to_string(),
                 expected: AttributeType::Complex,
+                actual: Value::Number(42.into())
+            })
+        );
+    }
+
+    #[test]
+    fn validate_rejects_non_boolean() {
+        let schemas = mock_schemas();
+        let resource = crate::Resource {
+            schemas: vec![
+                "urn:ietf:params:scim:schemas:core:2.0:User".to_string(),
+            ],
+            id: None,
+            external_id: None,
+            meta: crate::Meta {
+                resource_type: ResourceType::User,
+                last_modified: None,
+                version: None,
+            },
+            attributes: serde_json::from_value(serde_json::json!({
+                "userName": "Alice",
+                "active": 42,
+            })).unwrap(),
+        };
+
+        assert_eq!(
+            schemas.validate(&resource),
+            Err(ValidationError::AttributeTypeMismatch {
+                attribute: "active".to_string(),
+                expected: AttributeType::Boolean,
                 actual: Value::Number(42.into())
             })
         );
