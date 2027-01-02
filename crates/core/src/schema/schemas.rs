@@ -3,7 +3,7 @@ use std::{collections::HashMap, fmt::format};
 use chrono::{DateTime, NaiveDateTime};
 use serde_json::{Map, Value};
 
-use crate::{ResourceType, Schema, schema::AttributeType};
+use crate::{Attribute, ResourceType, Schema, schema::AttributeType};
 
 pub struct Schemas {
     resource_types: HashMap<ResourceType, (String, Vec<String>)>,
@@ -34,6 +34,8 @@ pub enum ValidationError {
     ResourceTypeNotSupported(ResourceType),
     #[error("Schema '{0}' is not supported.")]
     SchemaNotSupported(String),
+    #[error("No schemas declared.")]
+    SchemaNotDeclared,
     #[error("Attribute '{0}' is not supported.")]
     AttributeNotSupported(String),
     #[error("Required attribute '{0}' is missing.")]
@@ -44,6 +46,8 @@ pub enum ValidationError {
     AttributeIsMultiValued(String),
     #[error("Attribute is not multi valued")]
     AttributeNotMultiValued(String),
+    #[error("Attribute has multiple primaries.")]
+    AttributeMultiplePrimaries(String),
 }
 
 impl ValidationError {
@@ -51,6 +55,7 @@ impl ValidationError {
         match self {
             ValidationError::ResourceTypeNotSupported(_) => self,
             ValidationError::SchemaNotSupported(_) => self,
+            ValidationError::SchemaNotDeclared => self,
             ValidationError::AttributeNotSupported(attr) =>
                 ValidationError::AttributeNotSupported(format!("{}.{}", prefix, attr)),
             ValidationError::AttributeMissing(attr) =>
@@ -61,6 +66,8 @@ impl ValidationError {
                 ValidationError::AttributeIsMultiValued(format!("{}.{}", prefix, attr)),
             ValidationError::AttributeNotMultiValued(attr) =>
                 ValidationError::AttributeNotMultiValued(format!("{}.{}", prefix, attr)),
+            ValidationError::AttributeMultiplePrimaries(attr) =>
+                ValidationError::AttributeMultiplePrimaries(format!("{}.{}", prefix, attr)),
         }
     }
 }
@@ -71,6 +78,11 @@ impl Schemas {
             return Err(ValidationError::ResourceTypeNotSupported(resource.meta.resource_type.clone()));
         };
 
+
+        if resource.schemas.is_empty() {
+            return Err(ValidationError::SchemaNotDeclared);
+        }
+
         if let Some(schema) = resource.schemas.iter().find(|s| *s != core && ! extensions.contains(s)) {
             return Err(ValidationError::SchemaNotSupported(schema.clone()));
         }
@@ -78,7 +90,7 @@ impl Schemas {
         // Validate core schema attributes
         if let Some(schema) = self.schemas.get(core) {
             validate_attribute(
-                resource.attributes.iter().filter(|(name, _)| !extensions.contains(name)),
+                resource.attributes.iter().filter(|(name, _)| !resource.schemas.contains(name)),
                 schema
             )?;
             validate_required(&resource.attributes, schema)?;
@@ -95,7 +107,7 @@ impl Schemas {
                     validate_required(&sub_attr, schema)
                         .map_err(|e| e.prefix_attr(&format!("[{extension}]")))?;
                 }
-            } else if let Some(actual)= resource.attributes.get(extension) {
+            } else if let Some(actual)= resource.attributes.get(extension) && !actual.is_null() {
                 return Err(ValidationError::AttributeTypeMismatch {
                     attribute: format!("[{extension}]"),
                     expected: AttributeType::Complex,
@@ -144,7 +156,6 @@ where
     I: Iterator<Item = (&'a String, &'a Value)>,
 {
     for (name, value) in attributes {
-
         let Some(attr) = schema.iter().find(|a| a.name == *name) else {
             return Err(ValidationError::AttributeNotSupported(name.clone()));
         };
@@ -156,14 +167,21 @@ where
                 return Err(ValidationError::AttributeIsMultiValued(name.clone()));
             };
 
+            if values.iter().filter(|a| {
+                a.as_object().is_some_and(|b| b.get("primary").is_some_and(|p| p.as_bool() == Some(true)))
+            }).count() > 1 {
+                return Err(ValidationError::AttributeMultiplePrimaries(name.clone()));
+            }
+
             for (idx, value) in values.iter().enumerate() {
                 validate_attribute_value(&format!("{}[{}]", name, idx), attr, value)?;
                 if let Value::Object(attributes) = value &&
                     let Some(schema) = &attr.sub_attributes {
-                    validate_required(attributes, schema)
+                    validate_required(attributes, &schema)
                         .map_err(|e| e.prefix_attr(&format!("{}[{}]", name, idx)))?;
                 }
             }
+
         } else {
             if let Value::Array(_) = value {
                 return Err(ValidationError::AttributeNotMultiValued(name.clone()));
@@ -244,7 +262,10 @@ fn validate_attribute_value(name: &String, attr: &crate::schema::Attribute, valu
             };
 
             if let Some(sub_schema) = &attr.sub_attributes {
-                validate_attribute(sub_attributes.iter(), sub_schema)
+                let mut schema = sub_schema.clone();
+                schema.append(&mut default_multi_valued_sub_attributes());
+
+                validate_attribute(sub_attributes.iter(), &schema)
                     .map_err(|e| e.prefix_attr(name))?;
             }
         },
@@ -301,6 +322,18 @@ fn strip_attrubite(attributes: &mut Map<String, Value>, schema: &Schema, keep: V
     true
 }
 
+// Default SubAttributes for multi-valued attributes. 
+// https://www.rfc-editor.org/info/rfc7643/#section-2.4
+fn default_multi_valued_sub_attributes() -> Vec<Attribute> {
+    vec![
+        Attribute { name: "type".to_string(), r#type: AttributeType::String, ..Default::default() },
+        Attribute { name: "primary".to_string(), r#type: AttributeType::Boolean, ..Default::default() },
+        Attribute { name: "display".to_string(), r#type: AttributeType::String, mutability: crate::schema::AttributeMutability::Immutable ,..Default::default() },
+        Attribute { name: "value".to_string(), r#type: AttributeType::String, ..Default::default() },
+        Attribute { name: "$ref".to_string(), r#type: AttributeType::Reference, ..Default::default() },
+    ]
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -342,7 +375,7 @@ mod tests {
             },
             attributes: serde_json::from_value(attributes).unwrap(),
         }
-    }    
+    }
 
     #[test]
     fn fails_on_unknown_resource_type() {
@@ -351,6 +384,27 @@ mod tests {
         resource.meta.resource_type = ResourceType::from("Test");
 
         assert_eq!(schemas.validate(&resource), Err(ValidationError::ResourceTypeNotSupported(ResourceType::from("Test"))));
+    }
+
+    #[test]
+    fn fails_on_missing_schema() {
+        let schemas = mock_schemas();
+        let mut resource = user(json!({}));
+        resource.schemas = vec![];
+
+        assert_eq!(schemas.validate(&resource), Err(ValidationError::SchemaNotDeclared));
+    }
+
+    #[test]
+    fn fails_on_undeclared_schema() {
+        let schemas = mock_schemas();
+        let mut resource = user(json!({
+            "userName": "Alice",
+            ENTERPRISE_USER: {},
+        }));
+        resource.schemas = vec![USER.to_string()];
+
+        assert_eq!(schemas.validate(&resource), Err(ValidationError::AttributeNotSupported(ENTERPRISE_USER.to_string())));
     }
 
     #[test]
@@ -534,6 +588,20 @@ mod tests {
             schemas.validate(&resource),
             Err(ValidationError::AttributeIsMultiValued("emails".to_string()))
         );
+    }
+
+    #[test]
+    fn validate_rejects_multiple_primaries() {
+        let schemas = mock_schemas();
+        let resource = user(json!({
+            "userName": "Alice",
+            "emails": [
+                {"primary": true},
+                {"primary": true},
+            ]
+        }));
+
+        assert_eq!(schemas.validate(&resource), Err(ValidationError::AttributeMultiplePrimaries("emails".to_string())));
     }
 
     #[test]
@@ -721,7 +789,8 @@ mod tests {
             "userName": "Alice",
             "displayName": null,
             "emails": null,
-            "name": {"givenName": null}
+            "name": {"givenName": null},
+            ENTERPRISE_USER: null,
         }));
 
         assert_eq!(schemas.validate(&resource), Ok(()));

@@ -9,7 +9,7 @@ pub use schemas::Schemas;
 pub type Schema =  Vec<Attribute>;
 
 /// Attribute of a schema
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[derive(Debug, Default, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Attribute {
     pub name: String,
