@@ -1,6 +1,6 @@
 use std::collections::HashMap;
 
-use serde_json::Value;
+use serde_json::{Map, Value};
 
 use crate::{ResourceType, Schema, schema::AttributeType};
 
@@ -80,6 +80,7 @@ impl Schemas {
                 resource.attributes.iter().filter(|(name, _)| !extensions.contains(name)),
                 schema
             )?;
+            validate_required(&resource.attributes, schema)?;
         }
 
         // Validate extension schema attributes
@@ -90,18 +91,10 @@ impl Schemas {
                         sub_attr.iter(),
                         schema
                     ).map_err(|e| e.prefix_attr(&format!("[{extension}]")))?;
+                    validate_required(&sub_attr, schema)?;
                 }
             }
         }
-
-        if let Some(schema) = self.schemas.get(core) {
-            for attr in schema {
-                if attr.required && !resource.attributes.contains_key(&attr.name) {
-                    return Err(ValidationError::AttributeMissing(attr.name.clone()));
-                }
-            }
-        }
-        
         Ok(())
     }
 }
@@ -192,6 +185,24 @@ fn validate_attribute_value(name: &String, attr: &crate::schema::Attribute, valu
 
     Ok(())
 }
+
+fn validate_required(attributes: &Map<String, Value>, schema: &Schema) -> Result<(), ValidationError> {
+    for attr in schema {
+        if !attr.required {
+            continue;
+        }
+
+        match attributes.get(&attr.name) {
+            None | Some(Value::Null) => return Err(ValidationError::AttributeMissing(attr.name.clone())),
+            Some(Value::Array(values)) if values.is_empty() => {
+                return Err(ValidationError::AttributeMissing(attr.name.clone()));
+            }
+            Some(_) => (),
+        }
+    }
+
+    Ok(())
+ }
 
 #[cfg(test)]
 mod tests {
@@ -371,6 +382,27 @@ use super::*;
         };
 
         assert_eq!(schemas.validate(&resource), Err(ValidationError::AttributeNotSupported("emails[0].unknownSubAttribute".to_string())));
+    }
+
+    #[test]
+    fn validate_rejects_missing_required_attribute() {
+        let schemas = mock_schemas();
+        let resource = crate::Resource {
+            schemas: vec![
+                "urn:ietf:params:scim:schemas:core:2.0:User".to_string(),
+                "urn:ietf:params:scim:schemas:extension:enterprise:2.0:User".to_string(),
+            ],
+            id: None,
+            external_id: None,
+            meta: crate::Meta {
+                resource_type: ResourceType::User,
+                last_modified: None,
+                version: None,
+            },
+            attributes: serde_json::Map::new(),
+        };
+
+        assert_eq!(schemas.validate(&resource), Err(ValidationError::AttributeMissing("userName".to_string())));
     }
 
     #[test]
