@@ -1,5 +1,6 @@
 use std::{collections::HashMap, fmt::format};
 
+use chrono::{DateTime, NaiveDateTime};
 use serde_json::{Map, Value};
 
 use crate::{ResourceType, Schema, schema::AttributeType};
@@ -147,6 +148,8 @@ where
         let Some(attr) = schema.iter().find(|a| a.name == *name) else {
             return Err(ValidationError::AttributeNotSupported(name.clone()));
         };
+        
+        if value == &Value::Null { continue };
 
         if attr.multi_valued {
             let Value::Array(values) = value else {
@@ -178,6 +181,10 @@ where
 }
 
 fn validate_attribute_value(name: &String, attr: &crate::schema::Attribute, value: &Value) -> Result<(), ValidationError> {
+    if value == &Value::Null {
+        return Ok(())
+    }
+
     match attr.r#type {
         AttributeType::String | AttributeType::Binary | AttributeType::Reference => {
             if !value.is_string() {
@@ -215,7 +222,18 @@ fn validate_attribute_value(name: &String, attr: &crate::schema::Attribute, valu
                 });
             }
         },
-        AttributeType::DateTime => (),
+        AttributeType::DateTime => {
+            if !value.as_str().map_or(false, |str| {
+                DateTime::parse_from_rfc3339(str).is_ok() ||
+                NaiveDateTime::parse_from_str(str, "%Y-%m-%dT%H:%M:%S").is_ok()
+            }) {
+                return Err(ValidationError::AttributeTypeMismatch { 
+                        attribute: name.clone(), 
+                        expected: attr.r#type.clone(),
+                        actual: value.clone()
+                });
+            }
+        },
         AttributeType::Complex => {
             let Value::Object(sub_attributes) = value else {
                 return Err(ValidationError::AttributeTypeMismatch { 
@@ -609,6 +627,114 @@ mod tests {
                 expected: AttributeType::Boolean,
                 actual: Value::Number(42.into())
             })
+        );
+    }
+
+    #[test]
+    fn validate_accepts_date_time() {
+        let mut schemas = mock_schemas();
+        schemas.add_resource_type(ResourceType::from("Test"), "com.example.Test".to_string(), vec![]);
+        schemas.add_schema("com.example.Test".to_string(), serde_json::from_value(json!([
+            {"name": "dateTime", "type": "dateTime", "multiValued": false},
+        ])).unwrap());
+
+
+        let resource = crate::Resource {
+            schemas: vec!["com.example.Test".to_string()],
+            id: Some("t1".to_string()),
+            external_id: None,
+            meta: crate::Meta { resource_type: ResourceType::from("Test"), last_modified: None, version: None },
+            attributes: serde_json::from_value(json!({
+                "dateTime" : "2001-10-26T19:32:52Z",
+            })).unwrap(),
+        };
+
+        assert_eq!(schemas.validate(&resource), Ok(()));
+    }
+
+    #[test]
+    fn validate_rejects_non_date_time() {
+        let mut schemas = mock_schemas();
+        schemas.add_resource_type(ResourceType::from("Test"), "com.example.Test".to_string(), vec![]);
+        schemas.add_schema("com.example.Test".to_string(), serde_json::from_value(json!([{
+            "name": "dateTime",
+            "type": "dateTime",
+            "multiValued": false,
+        }])).unwrap());
+
+
+        let resource = crate::Resource {
+            schemas: vec!["com.example.Test".to_string()],
+            id: Some("t1".to_string()),
+            external_id: None,
+            meta: crate::Meta { resource_type: ResourceType::from("Test"), last_modified: None, version: None },
+            attributes: serde_json::from_value(json!({
+                "dateTime" : 42,
+            })).unwrap(),
+        };
+
+        assert_eq!(
+            schemas.validate(&resource),
+            Err(ValidationError::AttributeTypeMismatch {
+                attribute: "dateTime".to_string(),
+                expected: AttributeType::DateTime,
+                actual: json!(42)
+            })
+        );
+    }
+
+    #[test]
+    fn validate_rejects_invalid_date_time() {
+        let mut schemas = mock_schemas();
+        schemas.add_resource_type(ResourceType::from("Test"), "com.example.Test".to_string(), vec![]);
+        schemas.add_schema("com.example.Test".to_string(), serde_json::from_value(json!([{
+            "name": "dateTime",
+            "type": "dateTime",
+            "multiValued": false,
+        }])).unwrap());
+
+
+        let resource = crate::Resource {
+            schemas: vec!["com.example.Test".to_string()],
+            id: Some("t1".to_string()),
+            external_id: None,
+            meta: crate::Meta { resource_type: ResourceType::from("Test"), last_modified: None, version: None },
+            attributes: serde_json::from_value(json!({
+                "dateTime" : "yesterday",
+            })).unwrap(),
+        };
+
+        assert_eq!(
+            schemas.validate(&resource),
+            Err(ValidationError::AttributeTypeMismatch {
+                attribute: "dateTime".to_string(),
+                expected: AttributeType::DateTime,
+                actual: json!("yesterday")
+            })
+        );
+    }
+
+    #[test]
+    fn validate_accepts_null_as_unassigned() {
+        let schemas = mock_schemas();
+        let resource = user(json!({
+            "userName": "Alice",
+            "displayName": null,
+            "emails": null,
+            "name": {"givenName": null}
+        }));
+
+        assert_eq!(schemas.validate(&resource), Ok(()));
+    }
+
+    #[test]
+    fn validate_rejects_null_required_attribute() {
+        let schemas = mock_schemas();
+        let resource = user(json!({"userName": null}));
+
+        assert_eq!(
+            schemas.validate(&resource),
+            Err(ValidationError::AttributeMissing("userName".to_string()))
         );
     }
 
