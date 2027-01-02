@@ -43,7 +43,7 @@ impl Request {
 
 /// A JSON-RPC response.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct Response {
+pub(crate) struct Response {
     pub jsonrpc: Version,
     pub id: u64,
     #[serde(flatten, with = "ResultJsonRPC")]
@@ -73,6 +73,18 @@ pub struct ResponseError {
     pub message: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub data: Option<Value>,
+}
+
+/// The error codes used by idsync.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[repr(i64)]
+pub(crate) enum ErrorCode {
+    ParseError = -32700,
+    InvalidRequest = -32600,
+    MethodNotFound = -32601,
+    InvalidParams = -32602,
+    InternalError = -32603,
+    TargetModeNotImplemented = -32000,
 }
 
 #[cfg(test)]
