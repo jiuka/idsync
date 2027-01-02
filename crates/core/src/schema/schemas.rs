@@ -97,6 +97,38 @@ impl Schemas {
         }
         Ok(())
     }
+
+    /// Removes all schemas, attributes and sub-attributes which are not
+    /// supported by the type of the resource and its schemas.
+    pub fn strip(&self, resource: &mut crate::Resource) -> Result<(), ValidationError> {
+        let Some((core, extensions)) = self.resource_types.get(&resource.meta.resource_type) else {
+            return Err(ValidationError::ResourceTypeNotSupported(resource.meta.resource_type.clone()));
+        };
+
+        // Strip schemas
+        resource.schemas.retain(|s| s == core || extensions.contains(s));
+
+        // Strip core attributes
+        if let Some(schema) = self.schemas.get(core) {
+            let keep_extensions = extensions.iter().map(|e| e.as_str()).collect();
+
+            strip_attrubite(&mut resource.attributes, schema, keep_extensions);
+        }
+
+        // Strip extension attributes
+        for extension in extensions {
+            if let Some(Value::Object(sub_attr)) = resource.attributes.get_mut(extension) {
+                if let Some(schema) = self.schemas.get(extension) {
+                    strip_attrubite(sub_attr, schema, vec![]);
+                }
+                if sub_attr.is_empty() {
+                    resource.attributes.remove(extension);
+                }
+            }
+        }
+
+        Ok(())
+    }
 }
 
 fn validate_attribute<'a, I>(attributes: I, schema: &Schema) -> Result<(), ValidationError>
@@ -202,7 +234,37 @@ fn validate_required(attributes: &Map<String, Value>, schema: &Schema) -> Result
     }
 
     Ok(())
- }
+}
+
+fn strip_attrubite(attributes: &mut Map<String, Value>, schema: &Schema, keep: Vec<&str>) -> bool {
+    let keep: Vec<&str> = schema.iter().map(|a| a.name.as_str()).chain(keep).collect();
+    attributes.retain(|a, _| keep.contains(&a.as_str()));
+
+    for attr in schema.iter().filter(|a| a.r#type == AttributeType::Complex) {
+        let Some(sub_schema) = &attr.sub_attributes else { continue; };
+        let Some(sub_attr) = attributes.get_mut(&attr.name) else { continue; };
+
+        if let Value::Object(sub_attr) = sub_attr && !attr.multi_valued {
+            strip_attrubite(sub_attr, &sub_schema, vec![]);
+            if sub_attr.is_empty() {
+                attributes.remove(&attr.name);
+            }
+        } else if let Value::Array(sub_attrs) = sub_attr && attr.multi_valued {
+            for sub_attr in sub_attrs.iter_mut() {
+                if let Value::Object(sub_attr) = sub_attr {
+                    strip_attrubite(sub_attr, &sub_schema, vec![]);
+                }
+            }
+            sub_attrs.retain(|v| {
+                v.as_object().map(|o| !o.is_empty()).unwrap_or(true)
+            });
+            if sub_attrs.len() == 0 {
+                attributes.remove(&attr.name);
+            }
+        }
+    }
+    true
+}
 
 #[cfg(test)]
 mod tests {
@@ -455,5 +517,46 @@ mod tests {
                 actual: Value::Number(42.into())
             })
         );
+    }
+
+    #[test]
+    fn strip_removes_unsupported_schemas() {
+        let schemas = mock_schemas();
+        let mut resource = user(json!({}));
+        resource.schemas.push("urn:ietf:params:scim:schemas:core:2.0:Group".to_string());
+
+        assert_eq!(schemas.strip(&mut resource), Ok(()));
+        assert_eq!(resource.schemas, vec![
+            USER.to_string(),
+            ENTERPRISE_USER.to_string()
+        ]);
+    }
+
+    #[test]
+    fn strip_removes_unsupported_attributes() {
+        let schemas = mock_schemas();
+        let mut resource = user(json!({
+            "userName": "Alice",
+            "unknownAttribute": "value",
+            "name" : {
+                "unknownSubAttribute": "value",
+            },
+            "emails": [
+                {
+                    "unknownSubAttribute": "value",
+                },
+            ],
+            ENTERPRISE_USER: {
+                "unknownAttribute": "value",
+                "manager": {
+                    "unknownSubAttribute": "value",
+                }
+            }
+        }));
+
+        assert_eq!(schemas.strip(&mut resource), Ok(()));
+        assert_eq!(resource.attributes, serde_json::from_value(json!({
+            "userName": "Alice",
+        })).unwrap());
     }
 }
