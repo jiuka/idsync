@@ -30,8 +30,39 @@ jobs:
         build-warnings: allow
         matcher: true
     - name: Check formatting
-      run: cargo fmt --all -- --check
-      continue-on-error: true
+      run: |
+        python3 - <<'PY'
+        import os
+        import re
+        import subprocess
+        import sys
+
+        result = subprocess.run(
+            ["cargo", "fmt", "--all", "--", "--check"],
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            text=True,
+        )
+        diagnostics = re.findall(
+            r"^Diff in (.+):(\d+):$", result.stdout, re.MULTILINE
+        )
+        if result.returncode and (
+            not diagnostics
+            or re.search(r"^error(?:\[.*\])?:", result.stdout, re.MULTILINE)
+        ):
+            sys.stdout.write(result.stdout)
+            sys.exit(result.returncode)
+
+        reported = set()
+        for path, line in diagnostics:
+            path = os.path.relpath(path, os.getcwd())
+            if path not in reported:
+                print(
+                    f"::warning file={path},line={line},title=rustfmt::"
+                    "Formatting differs; run cargo fmt --all."
+                )
+                reported.add(path)
+        PY
     - name: Build
       run: cargo build --all-features --verbose
     - name: Run tests
