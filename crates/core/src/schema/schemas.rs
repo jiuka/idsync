@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::{collections::HashMap, fmt::format};
 
 use serde_json::{Map, Value};
 
@@ -59,7 +59,7 @@ impl ValidationError {
             ValidationError::AttributeIsMultiValued(attr) =>
                 ValidationError::AttributeIsMultiValued(format!("{}.{}", prefix, attr)),
             ValidationError::AttributeNotMultiValued(attr) =>
-                ValidationError::AttributeIsMultiValued(format!("{}.{}", prefix, attr)),
+                ValidationError::AttributeNotMultiValued(format!("{}.{}", prefix, attr)),
         }
     }
 }
@@ -91,8 +91,15 @@ impl Schemas {
                         sub_attr.iter(),
                         schema
                     ).map_err(|e| e.prefix_attr(&format!("[{extension}]")))?;
-                    validate_required(&sub_attr, schema)?;
+                    validate_required(&sub_attr, schema)
+                        .map_err(|e| e.prefix_attr(&format!("[{extension}]")))?;
                 }
+            } else if let Some(actual)= resource.attributes.get(extension) {
+                return Err(ValidationError::AttributeTypeMismatch {
+                    attribute: format!("[{extension}]"),
+                    expected: AttributeType::Complex,
+                    actual: actual.clone()
+                });
             }
         }
         Ok(())
@@ -148,12 +155,22 @@ where
 
             for (idx, value) in values.iter().enumerate() {
                 validate_attribute_value(&format!("{}[{}]", name, idx), attr, value)?;
+                if let Value::Object(attributes) = value &&
+                    let Some(schema) = &attr.sub_attributes {
+                    validate_required(attributes, schema)
+                        .map_err(|e| e.prefix_attr(&format!("{}[{}]", name, idx)))?;
+                }
             }
         } else {
             if let Value::Array(_) = value {
                 return Err(ValidationError::AttributeNotMultiValued(name.clone()));
             }
             validate_attribute_value(name, attr, value)?;
+            if let Value::Object(attributes) = value &&
+                let Some(schema) = &attr.sub_attributes {
+                validate_required(attributes, schema)
+                        .map_err(|e| e.prefix_attr(&name))?;
+            }
         }
     }
 
@@ -376,6 +393,24 @@ mod tests {
     }
 
     #[test]
+    fn validate_rejects_non_complex_extension() {
+        let schemas = mock_schemas();
+        let resource = user(json!({
+            "userName": "Alice",
+            ENTERPRISE_USER: 42
+        }));
+
+        assert_eq!(
+            schemas.validate(&resource),
+            Err(ValidationError::AttributeTypeMismatch {
+                attribute: format!("[{ENTERPRISE_USER}]"),
+                expected: AttributeType::Complex,
+                actual: json!(42)
+            })
+        );
+    }
+
+    #[test]
     fn validate_rejects_unknown_multi_valued_subattribute() {
         let schemas = mock_schemas();
         let resource = user(json!({
@@ -396,6 +431,64 @@ mod tests {
         let resource = user(json!({}));
 
         assert_eq!(schemas.validate(&resource), Err(ValidationError::AttributeMissing("userName".to_string())));
+    }
+
+    #[test]
+    fn validate_rejects_missing_required_subattribute() {
+        let mut schemas = mock_schemas();
+        schemas.add_resource_type(ResourceType::from("Test"), "com.example.Test".to_string(), vec![]);
+        schemas.add_schema("com.example.Test".to_string(), serde_json::from_value(json!([{
+            "name": "complex",
+            "type": "complex",
+            "multiValued": false,
+            "subAttributes": [
+                {"name": "required", "multiValued": false, "required": true},
+                {"name": "value", "multiValued": false},
+            ]
+        }])).unwrap());
+
+
+        let resource = crate::Resource {
+            schemas: vec!["com.example.Test".to_string()],
+            id: Some("t1".to_string()),
+            external_id: None,
+            meta: crate::Meta { resource_type: ResourceType::from("Test"), last_modified: None, version: None },
+            attributes: serde_json::from_value(json!({
+                "complex" : {"value": "value"},
+            })).unwrap(),
+        };
+
+        assert_eq!(schemas.validate(&resource), Err(ValidationError::AttributeMissing("complex.required".to_string())));
+    }
+
+    #[test]
+    fn validate_rejects_missing_required_multi_valued_subattribute() {
+        let mut schemas = mock_schemas();
+        schemas.add_resource_type(ResourceType::from("Test"), "com.example.Test".to_string(), vec![]);
+        schemas.add_schema("com.example.Test".to_string(), serde_json::from_value(json!([{
+            "name": "complex",
+            "type": "complex",
+            "multiValued": true,
+            "subAttributes": [
+                {"name": "required", "multiValued": false, "required": true},
+                {"name": "value", "multiValued": false},
+            ]
+        }])).unwrap());
+
+
+        let resource = crate::Resource {
+            schemas: vec!["com.example.Test".to_string()],
+            id: Some("t1".to_string()),
+            external_id: None,
+            meta: crate::Meta { resource_type: ResourceType::from("Test"), last_modified: None, version: None },
+            attributes: serde_json::from_value(json!({
+                "complex" : [
+                    {"value": "value"}
+                ],
+            })).unwrap(),
+        };
+
+        assert_eq!(schemas.validate(&resource), Err(ValidationError::AttributeMissing("complex[0].required".to_string())));
     }
 
     #[test]
