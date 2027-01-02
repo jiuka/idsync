@@ -5,6 +5,7 @@ use serde::{Deserialize, Serialize, de::DeserializeOwned};
 pub use crate::error::ConnectorError;
 
 mod error;
+mod wire;
 
 /// Information a connector reports about itself.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
