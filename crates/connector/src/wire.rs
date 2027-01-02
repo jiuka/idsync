@@ -3,6 +3,8 @@
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use serde_json::Value;
 
+use crate::protocol::Method;
+
 const VERSION: &str = "2.0";
 
 /// The `jsonrpc` member, inserted on serialization and checked on deserialization.
@@ -27,17 +29,16 @@ impl<'de> Deserialize<'de> for Version {
 
 /// A JSON-RPC request.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub(crate) struct Request {
+pub(crate) struct Request<C> {
     pub jsonrpc: Version,
     pub id: u64,
-    pub method: String,
-    #[serde(default, skip_serializing_if = "Value::is_null")]
-    pub params: Value,
+    #[serde(flatten)]
+    pub method: Method<C>,
 }
 
-impl Request {
-    pub fn new(id: u64, method: impl Into<String>, params: Value) -> Self {
-        Self { jsonrpc: Version, id, method: method.into(), params }
+impl<C> Request<C> {
+    pub fn new(id: u64, method: Method<C>) -> Self {
+        Self { jsonrpc: Version, id, method }
     }
 }
 
@@ -90,20 +91,20 @@ pub(crate) enum ErrorCode {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use idsync_core::assert_serde_json_roundtrip;
+    use idsync_core::{ResourceType, assert_serde_json_roundtrip};
 
     #[test]
     fn test_request_serde() {
         assert_serde_json_roundtrip!(
             r#"{"jsonrpc":"2.0","id":1,"method":"list","params":{"resourceType":"User"}}"#,
-            Request::new(1, "list", serde_json::json!({"resourceType": "User"}))
+            Request::<bool>::new(1, Method::List { resource_type: ResourceType::User })
         );
     }
 
     #[test]
     fn test_request_rejects_wrong_version() {
         let json = r#"{"jsonrpc":"1.0","id":1,"method":"list"}"#;
-        assert!(serde_json::from_str::<Request>(json).is_err());
+        assert!(serde_json::from_str::<Request<bool>>(json).is_err());
     }
 
     #[test]

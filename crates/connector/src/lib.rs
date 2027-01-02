@@ -6,6 +6,7 @@ pub use crate::error::ConnectorError;
 
 mod error;
 mod wire;
+mod protocol;
 
 /// Information a connector reports about itself.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
