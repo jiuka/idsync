@@ -29,6 +29,8 @@ jobs:
       with:
         build-warnings: allow
         matcher: true
+    - name: Check formatting
+      run: cargo fmt --all -- --check
     - name: Build
       run: cargo build --all-features --verbose
     - name: Run tests
