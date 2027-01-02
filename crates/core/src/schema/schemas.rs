@@ -75,18 +75,22 @@ impl Schemas {
         }
 
         // Validate core schema attributes
-        validate_attribute(
-            resource.attributes.iter().filter(|(name, _)| !extensions.contains(name)),
-            self.schemas.get(core).unwrap()
-        )?;
+        if let Some(schema) = self.schemas.get(core) {
+            validate_attribute(
+                resource.attributes.iter().filter(|(name, _)| !extensions.contains(name)),
+                schema
+            )?;
+        }
 
         // Validate extension schema attributes
         for extension in extensions {
             if let Some(Value::Object(sub_attr)) = resource.attributes.get(extension) {
-                validate_attribute(
-                    sub_attr.iter(),
-                    self.schemas.get(extension).unwrap()
-                ).map_err(|e| e.prefix_attr(&format!("[{extension}]")))?;
+                if let Some(schema) = self.schemas.get(extension) {
+                    validate_attribute(
+                        sub_attr.iter(),
+                        schema
+                    ).map_err(|e| e.prefix_attr(&format!("[{extension}]")))?;
+                }
             }
         }
 
