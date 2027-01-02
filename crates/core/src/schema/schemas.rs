@@ -206,16 +206,19 @@ fn validate_required(attributes: &Map<String, Value>, schema: &Schema) -> Result
 
 #[cfg(test)]
 mod tests {
+    use super::*;
     use scim_v2::models::scim_schema::get_schemas;
+    use serde_json::json;
 
-use super::*;
+    const USER: &str = "urn:ietf:params:scim:schemas:core:2.0:User";
+    const ENTERPRISE_USER: &str = "urn:ietf:params:scim:schemas:extension:enterprise:2.0:User";
 
     fn mock_schemas() -> Schemas {
         let mut schemas = Schemas::new();
         schemas.add_resource_type(
             ResourceType::User,
-            "urn:ietf:params:scim:schemas:core:2.0:User".to_string(),
-            vec!["urn:ietf:params:scim:schemas:extension:enterprise:2.0:User".to_string()],
+            USER.to_string(),
+            vec![ENTERPRISE_USER.to_string()],
         );
 
         let scim_schemas = get_schemas(vec!["user", "enterprise_user"])
@@ -229,33 +232,10 @@ use super::*;
         schemas
     }
 
-    #[test]
-    fn fails_on_unknown_resource_type() {
-        let schemas = mock_schemas();
-        let resource = crate::Resource {
-            schemas: vec![],
-            id: None,
-            external_id: None,
-            meta: crate::Meta {
-                resource_type: ResourceType::from("Test"),
-                last_modified: None,
-                version: None,
-            },
-            attributes: serde_json::Map::new(),
-        };
-
-        assert_eq!(schemas.validate(&resource), Err(ValidationError::ResourceTypeNotSupported(ResourceType::from("Test"))));
-    }
-
-    #[test]
-    fn fails_on_unsuported_schema() {
-        let schemas = mock_schemas();
-        let resource = crate::Resource {
-            schemas: vec![
-                "urn:ietf:params:scim:schemas:core:2.0:User".to_string(),
-                "urn:ietf:params:scim:schemas:extension:enterprise:2.0:User".to_string(),
-                "urn:ietf:params:scim:schemas:core:2.0:Group".to_string(),
-            ],
+    /// A user resource with the core and enterprise schema and the given attributes.
+    fn user(attributes: Value) -> crate::Resource {
+        crate::Resource {
+            schemas: vec![USER.to_string(), ENTERPRISE_USER.to_string()],
             id: None,
             external_id: None,
             meta: crate::Meta {
@@ -263,8 +243,24 @@ use super::*;
                 last_modified: None,
                 version: None,
             },
-            attributes: serde_json::Map::new(),
-        };
+            attributes: serde_json::from_value(attributes).unwrap(),
+        }
+    }    
+
+    #[test]
+    fn fails_on_unknown_resource_type() {
+        let schemas = mock_schemas();
+        let mut resource = user(json!({}));
+        resource.meta.resource_type = ResourceType::from("Test");
+
+        assert_eq!(schemas.validate(&resource), Err(ValidationError::ResourceTypeNotSupported(ResourceType::from("Test"))));
+    }
+
+    #[test]
+    fn fails_on_unsuported_schema() {
+        let schemas = mock_schemas();
+        let mut resource = user(json!({}));
+        resource.schemas.push("urn:ietf:params:scim:schemas:core:2.0:Group".to_string());
 
         assert_eq!(schemas.validate(&resource), Err(ValidationError::SchemaNotSupported("urn:ietf:params:scim:schemas:core:2.0:Group".to_string())));
     }
@@ -280,23 +276,10 @@ use super::*;
     #[test]
     fn validate_rejects_unknown_attribute() {
         let schemas = mock_schemas();
-        let resource = crate::Resource {
-            schemas: vec![
-                "urn:ietf:params:scim:schemas:core:2.0:User".to_string(),
-                "urn:ietf:params:scim:schemas:extension:enterprise:2.0:User".to_string(),
-            ],
-            id: None,
-            external_id: None,
-            meta: crate::Meta {
-                resource_type: ResourceType::User,
-                last_modified: None,
-                version: None,
-            },
-            attributes: serde_json::from_value(serde_json::json!({
-                "userName": "Alice",
-                "unknownAttribute": "value"
-            })).unwrap(),
-        };
+        let resource = user(json!({
+            "userName": "Alice",
+            "unknownAttribute": "value"
+        }));
 
         assert_eq!(schemas.validate(&resource), Err(ValidationError::AttributeNotSupported("unknownAttribute".to_string())));
     }
@@ -304,26 +287,13 @@ use super::*;
     #[test]
     fn validate_rejects_unknown_subattribute() {
         let schemas = mock_schemas();
-        let resource = crate::Resource {
-            schemas: vec![
-                "urn:ietf:params:scim:schemas:core:2.0:User".to_string(),
-                "urn:ietf:params:scim:schemas:extension:enterprise:2.0:User".to_string(),
-            ],
-            id: None,
-            external_id: None,
-            meta: crate::Meta {
-                resource_type: ResourceType::User,
-                last_modified: None,
-                version: None,
-            },
-            attributes: serde_json::from_value(serde_json::json!({
-                "userName": "Alice",
-                "name": {
-                    "givenName": "Alice",
-                    "unknownSubAttribute": "value"
-                }
-            })).unwrap(),
-        };
+        let resource = user(json!({
+            "userName": "Alice",
+            "name": {
+                "givenName": "Alice",
+                "unknownSubAttribute": "value"
+            }
+        }));
 
         assert_eq!(schemas.validate(&resource), Err(ValidationError::AttributeNotSupported("name.unknownSubAttribute".to_string())));
     }
@@ -331,27 +301,14 @@ use super::*;
     #[test]
     fn validate_rejects_unknown_extension_subattribute() {
         let schemas = mock_schemas();
-        let resource = crate::Resource {
-            schemas: vec![
-                "urn:ietf:params:scim:schemas:core:2.0:User".to_string(),
-                "urn:ietf:params:scim:schemas:extension:enterprise:2.0:User".to_string(),
-            ],
-            id: None,
-            external_id: None,
-            meta: crate::Meta {
-                resource_type: ResourceType::User,
-                last_modified: None,
-                version: None,
-            },
-            attributes: serde_json::from_value(serde_json::json!({
-                "userName": "Alice",
-                "urn:ietf:params:scim:schemas:extension:enterprise:2.0:User": {
-                    "manager": {
-                        "unknownSubAttribute": "value"
-                    }
+        let resource = user(json!({
+            "userName": "Alice",
+            "urn:ietf:params:scim:schemas:extension:enterprise:2.0:User": {
+                "manager": {
+                    "unknownSubAttribute": "value"
                 }
-            })).unwrap(),
-        };
+            }
+        }));
 
         assert_eq!(schemas.validate(&resource), Err(ValidationError::AttributeNotSupported("[urn:ietf:params:scim:schemas:extension:enterprise:2.0:User].manager.unknownSubAttribute".to_string())));
     }
@@ -359,27 +316,14 @@ use super::*;
     #[test]
     fn validate_rejects_unknown_multi_valued_subattribute() {
         let schemas = mock_schemas();
-        let resource = crate::Resource {
-            schemas: vec![
-                "urn:ietf:params:scim:schemas:core:2.0:User".to_string(),
-                "urn:ietf:params:scim:schemas:extension:enterprise:2.0:User".to_string(),
-            ],
-            id: None,
-            external_id: None,
-            meta: crate::Meta {
-                resource_type: ResourceType::User,
-                last_modified: None,
-                version: None,
-            },
-            attributes: serde_json::from_value(serde_json::json!({
-                "userName": "Alice",
-                "emails": [
-                    {
-                        "unknownSubAttribute": "value"
-                    }
-                ]
-            })).unwrap(),
-        };
+        let resource = user(json!({
+            "userName": "Alice",
+            "emails": [
+                {
+                    "unknownSubAttribute": "value"
+                }
+            ]
+        }));
 
         assert_eq!(schemas.validate(&resource), Err(ValidationError::AttributeNotSupported("emails[0].unknownSubAttribute".to_string())));
     }
@@ -387,41 +331,7 @@ use super::*;
     #[test]
     fn validate_rejects_missing_required_attribute() {
         let schemas = mock_schemas();
-        let resource = crate::Resource {
-            schemas: vec![
-                "urn:ietf:params:scim:schemas:core:2.0:User".to_string(),
-                "urn:ietf:params:scim:schemas:extension:enterprise:2.0:User".to_string(),
-            ],
-            id: None,
-            external_id: None,
-            meta: crate::Meta {
-                resource_type: ResourceType::User,
-                last_modified: None,
-                version: None,
-            },
-            attributes: serde_json::Map::new(),
-        };
-
-        assert_eq!(schemas.validate(&resource), Err(ValidationError::AttributeMissing("userName".to_string())));
-    }
-
-    #[test]
-    fn validate_rejects_missing_required_attribute() {
-        let schemas = mock_schemas();
-        let resource = crate::Resource {
-            schemas: vec![
-                "urn:ietf:params:scim:schemas:core:2.0:User".to_string(),
-                "urn:ietf:params:scim:schemas:extension:enterprise:2.0:User".to_string(),
-            ],
-            id: None,
-            external_id: None,
-            meta: crate::Meta {
-                resource_type: ResourceType::User,
-                last_modified: None,
-                version: None,
-            },
-            attributes: serde_json::Map::new(),
-        };
+        let resource = user(json!({}));
 
         assert_eq!(schemas.validate(&resource), Err(ValidationError::AttributeMissing("userName".to_string())));
     }
@@ -429,21 +339,9 @@ use super::*;
     #[test]
     fn validate_rejects_multivalued() {
         let schemas = mock_schemas();
-        let resource = crate::Resource {
-            schemas: vec![
-                "urn:ietf:params:scim:schemas:core:2.0:User".to_string(),
-            ],
-            id: None,
-            external_id: None,
-            meta: crate::Meta {
-                resource_type: ResourceType::User,
-                last_modified: None,
-                version: None,
-            },
-            attributes: serde_json::from_value(serde_json::json!({
-                "userName": ["Alice", "Bob"],
-            })).unwrap(),
-        };
+        let resource = user(json!({
+            "userName": ["Alice", "Bob"],
+        }));
 
         assert_eq!(
             schemas.validate(&resource),
@@ -454,22 +352,10 @@ use super::*;
     #[test]
     fn validate_rejects_non_multivalued() {
         let schemas = mock_schemas();
-        let resource = crate::Resource {
-            schemas: vec![
-                "urn:ietf:params:scim:schemas:core:2.0:User".to_string(),
-            ],
-            id: None,
-            external_id: None,
-            meta: crate::Meta {
-                resource_type: ResourceType::User,
-                last_modified: None,
-                version: None,
-            },
-            attributes: serde_json::from_value(serde_json::json!({
-                "userName": "Alice",
-                "emails": {}
-            })).unwrap(),
-        };
+        let resource = user(json!({
+            "userName": "Alice",
+            "emails": {}
+        }));
 
         assert_eq!(
             schemas.validate(&resource),
@@ -480,22 +366,10 @@ use super::*;
     #[test]
     fn validate_rejects_non_strings() {
         let schemas = mock_schemas();
-        let resource = crate::Resource {
-            schemas: vec![
-                "urn:ietf:params:scim:schemas:core:2.0:User".to_string(),
-            ],
-            id: None,
-            external_id: None,
-            meta: crate::Meta {
-                resource_type: ResourceType::User,
-                last_modified: None,
-                version: None,
-            },
-            attributes: serde_json::from_value(serde_json::json!({
-                "userName": "Alice",
-                "displayName": 42,
-            })).unwrap(),
-        };
+        let resource = user(json!({
+            "userName": "Alice",
+            "displayName": 42,
+        }));
 
         assert_eq!(
             schemas.validate(&resource),
@@ -510,24 +384,12 @@ use super::*;
     #[test]
     fn validate_rejects_non_binary() {
         let schemas = mock_schemas();
-        let resource = crate::Resource {
-            schemas: vec![
-                "urn:ietf:params:scim:schemas:core:2.0:User".to_string(),
+        let resource = user(json!({
+            "userName": "Alice",
+            "x509Certificates": [
+                {"value": 42}
             ],
-            id: None,
-            external_id: None,
-            meta: crate::Meta {
-                resource_type: ResourceType::User,
-                last_modified: None,
-                version: None,
-            },
-            attributes: serde_json::from_value(serde_json::json!({
-                "userName": "Alice",
-                "x509Certificates": [
-                    {"value": 42}
-                ],
-            })).unwrap(),
-        };
+        }));
 
         assert_eq!(
             schemas.validate(&resource),
@@ -542,24 +404,12 @@ use super::*;
     #[test]
     fn validate_rejects_non_reference() {
         let schemas = mock_schemas();
-        let resource = crate::Resource {
-            schemas: vec![
-                "urn:ietf:params:scim:schemas:core:2.0:User".to_string(),
-            ],
-            id: None,
-            external_id: None,
-            meta: crate::Meta {
-                resource_type: ResourceType::User,
-                last_modified: None,
-                version: None,
-            },
-            attributes: serde_json::from_value(serde_json::json!({
-                "userName": "Alice",
-                "groups": [
-                    {"$ref": 42}
-                ]
-            })).unwrap(),
-        };
+        let resource = user(json!({
+            "userName": "Alice",
+            "groups": [
+                {"$ref": 42}
+            ]
+        }));
 
         assert_eq!(
             schemas.validate(&resource),
@@ -574,22 +424,10 @@ use super::*;
     #[test]
     fn validate_rejects_non_complex() {
         let schemas = mock_schemas();
-        let resource = crate::Resource {
-            schemas: vec![
-                "urn:ietf:params:scim:schemas:core:2.0:User".to_string(),
-            ],
-            id: None,
-            external_id: None,
-            meta: crate::Meta {
-                resource_type: ResourceType::User,
-                last_modified: None,
-                version: None,
-            },
-            attributes: serde_json::from_value(serde_json::json!({
-                "userName": "Alice",
-                "name": 42,
-            })).unwrap(),
-        };
+        let resource = user(json!({
+            "userName": "Alice",
+            "name": 42,
+        }));
 
         assert_eq!(
             schemas.validate(&resource),
@@ -604,22 +442,10 @@ use super::*;
     #[test]
     fn validate_rejects_non_boolean() {
         let schemas = mock_schemas();
-        let resource = crate::Resource {
-            schemas: vec![
-                "urn:ietf:params:scim:schemas:core:2.0:User".to_string(),
-            ],
-            id: None,
-            external_id: None,
-            meta: crate::Meta {
-                resource_type: ResourceType::User,
-                last_modified: None,
-                version: None,
-            },
-            attributes: serde_json::from_value(serde_json::json!({
-                "userName": "Alice",
-                "active": 42,
-            })).unwrap(),
-        };
+        let resource = user(json!({
+            "userName": "Alice",
+            "active": 42,
+        }));
 
         assert_eq!(
             schemas.validate(&resource),
