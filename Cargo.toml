@@ -1,12 +1,15 @@
 [workspace]
 resolver = "3"
-members = ["crates/core"]
+members = ["crates/connector","crates/core"]
 
 [workspace.package]
 edition = "2024"
 version = "0.0.1"
 
 [workspace.dependencies]
+idsync-core = { path = "crates/core" }
+
+async-trait = "0.1.96"
 chrono = { version = "0.4.46", features = ["serde"] }
 scim_v2 = { version = "1.1.0", default-features = false }
 serde = { version = "1.0.230", features = ["derive"] }

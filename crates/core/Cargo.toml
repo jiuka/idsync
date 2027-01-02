@@ -3,6 +3,9 @@ name = "idsync-core"
 version.workspace = true
 edition.workspace = true
 
+[features]
+test_utils = []
+
 [[bench]]
 name = "schema"
 harness = false

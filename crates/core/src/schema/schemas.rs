@@ -1,10 +1,13 @@
-use std::{collections::HashMap, fmt::format};
+use std::{collections::HashMap};
 
 use chrono::{DateTime, NaiveDateTime};
+use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
 use crate::{Attribute, ResourceType, Schema, schema::AttributeType};
 
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct Schemas {
     resource_types: HashMap<ResourceType, (String, Vec<String>)>,
     schemas: HashMap<String, Schema>,

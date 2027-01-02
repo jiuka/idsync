@@ -1,0 +1,11 @@
+[package]
+name = "idsync-connector"
+edition.workspace = true
+version.workspace = true
+
+[dependencies]
+idsync-core = { workspace = true , features = ["test_utils"] }
+async-trait.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
